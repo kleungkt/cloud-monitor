@@ -12,7 +12,7 @@ import * as db from './db';
 import * as zjmf from './zjmf';
 import { runMonitorCycle, executePowerAction, checkSingleMonitor, buildWebhookPayload } from './state-machine';
 import { handleCron } from './cron';
-import { signJWT, hashPassword, verifyPassword, authMiddleware, getCurrentUser } from './auth';
+import { authMiddleware, getCurrentUser } from './auth';
 import { getFrontendHTML } from './frontend';
 
 // ==================== 创建应用 ====================
@@ -45,58 +45,12 @@ function getId(c: any): number {
 // ==================== 认证 API ====================
 
 app.post('/api/auth/login', async (c) => {
-  const body = await c.req.json<{ username: string; password: string }>();
-  if (!body.username || !body.password) {
-    return c.json(err('请提供用户名和密码'), 400);
-  }
-
-  const user = await db.getUserByUsername(c.env.DB, body.username);
-  if (!user) {
-    return c.json(err('用户名或密码错误'), 401);
-  }
-
-  const valid = await verifyPassword(body.password, user.password_hash);
-  if (!valid) {
-    return c.json(err('用户名或密码错误'), 401);
-  }
-
-  // 自动升级旧密码为加盐格式
-  if (!user.password_hash.includes('$')) {
-    const newHash = await hashPassword(body.password);
-    await db.updateUser(c.env.DB, user.id, { password_hash: newHash });
-  }
-
-  const token = await signJWT({
-    sub: user.id,
-    username: user.username,
-    role: user.role,
-  }, c.env.JWT_SECRET);
-
-  await db.updateUserLastLogin(c.env.DB, user.id);
-
-  return c.json(ok({
-    token,
-    user: {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      display_name: user.display_name,
-    },
-  }));
+  return c.json(err('密码登录已停用，请通过 Cloudflare Access 访问'), 410);
 });
 
 app.get('/api/auth/me', authMiddleware, async (c) => {
   const currentUser = getCurrentUser(c)!;
-  const user = await db.getUserById(c.env.DB, currentUser.sub);
-  if (!user) return c.json(err('用户不存在'), 404);
-
-  return c.json(ok({
-    id: user.id,
-    username: user.username,
-    role: user.role,
-    display_name: user.display_name,
-    last_login: user.last_login,
-  }));
+  return c.json(ok(currentUser));
 });
 
 // ==================== 服务商管理 ====================
@@ -715,98 +669,24 @@ app.get('/api/stats', authMiddleware, async (c) => {
 // ==================== 用户管理 ====================
 
 app.get('/api/users', authMiddleware, async (c) => {
-  const users = await db.listUsers(c.env.DB);
-  const safe = users.map(u => ({
-    id: u.id,
-    username: u.username,
-    role: u.role,
-    display_name: u.display_name,
-    created_at: u.created_at,
-    last_login: u.last_login,
-  }));
-  return c.json(ok(safe));
+  const currentUser = getCurrentUser(c)!;
+  return c.json(ok([currentUser]));
 });
 
 app.post('/api/users', authMiddleware, async (c) => {
-  const body = await c.req.json<{ username: string; password: string; role?: string; display_name?: string }>();
-  if (!body.username || !body.password) {
-    return c.json(err('缺少必填字段: username, password'), 400);
-  }
-
-  const existing = await db.getUserByUsername(c.env.DB, body.username);
-  if (existing) return c.json(err('用户名已存在'), 409);
-
-  const hash = await hashPassword(body.password);
-  const id = await db.createUser(c.env.DB, body.username, hash, body.role || 'admin', body.display_name || '');
-  return c.json(ok({ id }), 201);
+  return c.json(err('用户管理已交由 Cloudflare Access，不能在应用内创建密码账号'), 410);
 });
 
 app.put('/api/users/:id', authMiddleware, async (c) => {
-  const id = getId(c);
-  const target = await db.getUserById(c.env.DB, id);
-  if (!target) return c.json(err('用户不存在'), 404);
-
-  const body = await c.req.json<Record<string, unknown>>();
-  // 字段白名单：禁止直接修改 password_hash（应使用 /users/:id/password 接口）
-  const allowedFields = new Set(['display_name', 'role']);
-  const filtered: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(body)) {
-    if (allowedFields.has(key)) filtered[key] = value;
-  }
-  if (Object.keys(filtered).length === 0) return c.json(err('没有有效的更新字段'), 400);
-
-  await db.updateUser(c.env.DB, id, filtered as any);
-  return c.json(ok({ id }));
+  return c.json(err('用户资料由 Cloudflare Access 管理，不能在应用内修改'), 410);
 });
 
 app.delete('/api/users/:id', authMiddleware, async (c) => {
-  const id = getId(c);
-  const currentUser = getCurrentUser(c)!;
-  if (id === currentUser.sub) {
-    return c.json(err('不能删除自己的账号'), 403);
-  }
-
-  // 阻止删除最后一个管理员
-  const target = await db.getUserById(c.env.DB, id);
-  if (!target) return c.json(err('用户不存在'), 404);
-  if (target.role === 'admin') {
-    const allUsers = await db.listUsers(c.env.DB);
-    const adminCount = allUsers.filter(u => u.role === 'admin').length;
-    if (adminCount <= 1) {
-      return c.json(err('不能删除最后一个管理员账号'), 403);
-    }
-  }
-
-  await db.deleteUser(c.env.DB, id);
-  return c.json(ok({ id }));
+  return c.json(err('用户管理已交由 Cloudflare Access，不能在应用内删除用户'), 410);
 });
 
 app.put('/api/users/:id/password', authMiddleware, async (c) => {
-  const id = getId(c);
-  const currentUser = getCurrentUser(c)!;
-  const target = await db.getUserById(c.env.DB, id);
-  if (!target) return c.json(err('用户不存在'), 404);
-
-  const body = await c.req.json<{ password: string; old_password?: string }>();
-  if (!body.password) return c.json(err('请提供新密码'), 400);
-
-  // 权限控制：管理员可改任何人，非管理员只能改自己且需验证旧密码
-  if (currentUser.role !== 'admin') {
-    if (currentUser.sub !== id) {
-      return c.json(err('只能修改自己的密码'), 403);
-    }
-    if (!body.old_password) {
-      return c.json(err('请提供当前密码'), 400);
-    }
-    const oldValid = await verifyPassword(body.old_password, target.password_hash);
-    if (!oldValid) {
-      return c.json(err('当前密码错误'), 401);
-    }
-  }
-
-  const hash = await hashPassword(body.password);
-  await db.updateUser(c.env.DB, id, { password_hash: hash });
-  return c.json(ok({ id }));
+  return c.json(err('密码登录已停用，请在 Cloudflare Access 中管理身份'), 410);
 });
 
 // ==================== 前端 SPA ====================

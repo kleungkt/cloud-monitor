@@ -387,7 +387,6 @@ tr:hover td { background: var(--surface); }
 const JS_CODE = `
 // ==================== 全局 App 对象 ====================
 var App = {
-  token: localStorage.getItem('token') || null,
   user: null,
   state: { monitors: [], providers: [], stats: null, settings: null, logs: [], notifications: [], users: [] },
 
@@ -395,11 +394,9 @@ var App = {
     opts = opts || {};
     var headers = Object.assign({}, opts.headers || {});
     if (opts.body) headers['Content-Type'] = 'application/json';
-    if (App.token) headers['Authorization'] = 'Bearer ' + App.token;
     return fetch('/api' + path, Object.assign({}, opts, { headers: headers }))
       .then(function(r) {
-        // 登录接口的 401 表示凭据错误，不走自动登出逻辑，走正常错误解析
-        if (r.status === 401 && path !== '/auth/login') { App.logout(); throw new Error('认证已过期'); }
+        if (r.status === 401 && path !== '/auth/me') { App.logout(); throw new Error('Cloudflare Access 身份已失效'); }
         if (!r.ok) {
           // 尝试解析 JSON 错误消息，非 JSON 响应给友好提示
           var ct = r.headers.get('content-type') || '';
@@ -451,9 +448,8 @@ var App = {
   },
 
   logout: function() {
-    App.token = null; App.user = null;
-    localStorage.removeItem('token');
-    location.hash = '#/login';
+    App.user = null;
+    window.location.href = '/cdn-cgi/access/logout?returnTo=/';
   },
 
   timeAgo: function(str) {
@@ -516,7 +512,7 @@ var Router = {
   _gen: 0,   // 路由代数计数器，防止异步回调覆盖已导航离开的页面
   register: function(path, handler) { this.routes[path] = handler; },
   resolve: function() {
-    var hash = location.hash.slice(1) || '/login';
+    var hash = location.hash.slice(1) || '/dashboard';
     var parts = hash.split('?');
     var path = parts[0];
     var queryStr = parts[1] || '';
@@ -544,7 +540,6 @@ var Router = {
         }
       }
       if (match) {
-        if (!App.token && pattern !== '/login') { location.hash = '#/login'; return; }
         this.routes[pattern]({ params: Object.assign({}, routeParams, params), gen: gen });
         return;
       }
@@ -629,45 +624,19 @@ function renderLayout(activeNav, content) {
 
 // ==================== 页面：登录 ====================
 Router.register('/login', function() {
-  if (App.token) {
-    App.api('/auth/me').then(function(u) {
-      App.user = u; location.hash = '#/dashboard';
-    }).catch(function() { App.token = null; localStorage.removeItem('token'); renderLogin(); });
-    return;
-  }
-  renderLogin();
-
-  function renderLogin() {
+  document.getElementById('app').innerHTML = '<div class="loading-center"><div class="spinner"></div></div>';
+  App.api('/auth/me').then(function(u) {
+    App.user = u;
+    location.hash = '#/dashboard';
+  }).catch(function(e) {
     document.getElementById('app').innerHTML =
       '<div class="login-page"><div class="login-card">' +
         '<div style="position:absolute;top:16px;right:16px"><button class="theme-toggle" onclick="toggleTheme()" title="切换主题">' + (document.documentElement.getAttribute('data-theme') === 'light' ? '🌙' : '☀️') + '</button></div>' +
-        '<div class="logo-area"><div class="logo-icon">C</div><div class="logo-text"><h1>Cloud Monitor</h1><p>服务器监控平台</p></div></div>' +
-        '<div class="form-group"><label class="form-label">用户名</label><input type="text" class="form-input" id="login-user" autocomplete="username"></div>' +
-        '<div class="form-group"><label class="form-label">密码</label><input type="password" class="form-input" id="login-pass" autocomplete="current-password"></div>' +
-        '<button class="login-btn" id="login-btn" onclick="doLogin()">登 录</button>' +
-        '<div class="error-msg" id="login-err"></div>' +
+        '<div class="logo-area"><div class="logo-icon">C</div><div class="logo-text"><h1>Cloud Monitor</h1><p>Cloudflare Access</p></div></div>' +
+        '<p style="color:var(--text-secondary);line-height:1.6;margin-bottom:18px">' + App.esc(e.message || '请先通过 Cloudflare Access 完成身份认证') + '</p>' +
+        '<button class="login-btn" onclick="location.href=\\'/\\'">重新检查身份</button>' +
       '</div></div>';
-    document.getElementById('login-pass').addEventListener('keydown', function(e) { if (e.key === 'Enter') doLogin(); });
-    document.getElementById('login-user').addEventListener('keydown', function(e) { if (e.key === 'Enter') document.getElementById('login-pass').focus(); });
-  }
-
-  window.doLogin = async function() {
-    var username = document.getElementById('login-user').value.trim();
-    var password = document.getElementById('login-pass').value;
-    var btn = document.getElementById('login-btn');
-    var err = document.getElementById('login-err');
-    if (!username || !password) { err.textContent = '请输入用户名和密码'; return; }
-    btn.disabled = true; btn.textContent = '登录中...'; err.textContent = '';
-    try {
-      var data = await App.api('/auth/login', { method: 'POST', body: JSON.stringify({ username: username, password: password }) });
-      App.token = data.token; App.user = data.user;
-      localStorage.setItem('token', data.token);
-      location.hash = '#/dashboard';
-    } catch (e) {
-      err.textContent = e.message;
-      btn.disabled = false; btn.textContent = '登 录';
-    }
-  };
+  });
 });
 
 // ==================== 页面：仪表盘 ====================
@@ -1380,16 +1349,14 @@ Router.register('/settings', async function(ctx) {
 
     function renderUserSettings(el) {
       var us = App.state.users || [];
-      var rowsHtml = '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>角色</th><th>显示名</th><th>上次登录</th><th>操作</th></tr></thead><tbody>';
+      var rowsHtml = '<div class="table-wrap"><table><thead><tr><th>Access 邮箱</th><th>身份来源</th><th>显示名</th><th>状态</th></tr></thead><tbody>';
       us.forEach(function(u) {
-        rowsHtml += '<tr><td style="font-weight:600">' + App.esc(u.username) + '</td>' +
-          '<td>' + App.esc(u.role) + '</td><td>' + App.esc(u.display_name || '-') + '</td>' +
-          '<td style="font-size:12px;color:var(--muted)">' + App.formatTime(u.last_login) + '</td>' +
-          '<td><button class="btn btn-xs btn-ghost" onclick="changePassword(' + u.id + ')">改密</button>' +
-          (u.id !== (App.user && App.user.id) ? '<button class="btn btn-xs btn-danger" onclick="deleteUser(' + u.id + ')">删除</button>' : '') + '</td></tr>';
+        rowsHtml += '<tr><td style="font-weight:600">' + App.esc(u.email || u.username) + '</td>' +
+          '<td>' + App.esc(u.auth_provider || 'cloudflare_access') + '</td><td>' + App.esc(u.display_name || '-') + '</td>' +
+          '<td style="font-size:12px;color:var(--muted)">由 Cloudflare Access 管理</td></tr>';
       });
       rowsHtml += '</tbody></table></div>';
-      el.innerHTML = '<div class="card"><div class="card-header"><span class="card-title">用户管理</span><button class="btn btn-sm btn-primary" onclick="showAddUser()">＋ 添加用户</button></div>' + rowsHtml + '</div>';
+      el.innerHTML = '<div class="card"><div class="card-header"><span class="card-title">Cloudflare Access 身份</span></div>' + rowsHtml + '</div>';
     }
 
     window.switchSettingsTab = function(tab, el) {
@@ -1610,75 +1577,20 @@ Router.register('/settings', async function(ctx) {
       });
     };
 
-    window.showAddUser = function() {
-      App.modal('添加用户',
-        '<div class="form-group"><label class="form-label">用户名</label><input class="form-input" id="au-username"></div>' +
-        '<div class="form-group"><label class="form-label">密码</label><input class="form-input" id="au-password" type="password"></div>' +
-        '<div class="form-group"><label class="form-label">显示名</label><input class="form-input" id="au-display"></div>',
-        '<button class="btn btn-ghost" onclick="App.closeModal()">取消</button><button class="btn btn-primary" onclick="doAddUser()">添加</button>');
-    };
-
-    window.doAddUser = async function() {
-      try {
-        await App.api('/users', { method: 'POST', body: JSON.stringify({
-          username: document.getElementById('au-username').value.trim(),
-          password: document.getElementById('au-password').value,
-          display_name: document.getElementById('au-display').value.trim(),
-        })});
-        App.closeModal(); App.toast('用户已添加', 'success');
-        App.state.users = await App.api('/users'); renderSettingsContent();
-      } catch (e) { App.toast('添加失败: ' + e.message, 'error'); }
-    };
-
-    window.changePassword = function(id) {
-      var isAdmin = App.user && App.user.role === 'admin';
-      var oldPwdField = isAdmin ? '' : '<div class="form-group"><label class="form-label">当前密码</label><input class="form-input" id="cp-old-password" type="password"></div>';
-      App.modal('修改密码',
-        oldPwdField +
-        '<div class="form-group"><label class="form-label">新密码</label><input class="form-input" id="cp-password" type="password"></div>' +
-        '<div class="form-group"><label class="form-label">确认密码</label><input class="form-input" id="cp-confirm" type="password"></div>',
-        '<button class="btn btn-ghost" onclick="App.closeModal()">取消</button><button class="btn btn-primary" onclick="doChangePassword(' + id + ')">保存</button>');
-    };
-
-    window.doChangePassword = async function(id) {
-      var pwd = document.getElementById('cp-password').value;
-      var confirmPwd = document.getElementById('cp-confirm').value;
-      if (!pwd) { App.toast('请输入新密码', 'warning'); return; }
-      if (pwd !== confirmPwd) { App.toast('两次密码不一致', 'warning'); return; }
-      var payload = { password: pwd };
-      var oldEl = document.getElementById('cp-old-password');
-      if (oldEl) { payload.old_password = oldEl.value; }
-      try {
-        await App.api('/users/' + id + '/password', { method: 'PUT', body: JSON.stringify(payload) });
-        App.closeModal(); App.toast('密码已更新', 'success');
-      } catch (e) { App.toast('更新失败: ' + e.message, 'error'); }
-    };
-
-    window.deleteUser = function(id) {
-      App.confirm('确定要删除此用户吗？', async function() {
-        try { await App.api('/users/' + id, { method: 'DELETE' }); App.toast('已删除', 'success'); App.state.users = await App.api('/users'); renderSettingsContent(); }
-        catch (e) { App.toast('删除失败: ' + e.message, 'error'); }
-      });
-    };
-
     renderSettings();
   } catch (e) { App.toast('加载设置失败: ' + e.message, 'error'); }
 });
 
 // ==================== 启动 ====================
 (function init() {
-  if (App.token) {
-    App.api('/auth/me').then(function(u) {
-      App.user = u;
-      if (location.hash === '' || location.hash === '#/' || location.hash === '#/login') location.hash = '#/dashboard';
-      Router.resolve();
-    }).catch(function() {
-      App.token = null; localStorage.removeItem('token');
-      location.hash = '#/login'; Router.resolve();
-    });
-  } else {
-    if (location.hash !== '#/login') location.hash = '#/login';
+  App.api('/auth/me').then(function(u) {
+    App.user = u;
+    if (location.hash === '' || location.hash === '#/' || location.hash === '#/login') location.hash = '#/dashboard';
     Router.resolve();
-  }
+  }).catch(function() {
+    App.user = null;
+    location.hash = '#/login';
+    Router.resolve();
+  });
 })();
 `;

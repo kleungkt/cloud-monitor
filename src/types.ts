@@ -206,5 +206,6 @@ export interface MonitorStats {
 export interface Env {
   DB: D1Database;
   KV: KVNamespace;
-  JWT_SECRET: string;  // Cloudflare Worker secret or var
+  JWT_SECRET: string;  // retained only for legacy rollback compatibility
+  DEV_ACCESS_EMAIL?: string;  // explicit local-dev Access identity bypass
 }

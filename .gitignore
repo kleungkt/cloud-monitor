@@ -22,3 +22,6 @@ Thumbs.db
 .dev.vars
 wrangler.toml
 .dev.vars
+
+# Agent artifacts
+.codex/
