@@ -505,6 +505,43 @@ app.get('/api/monitor/dashboard', authMiddleware, async (c) => {
   return c.json(ok({ stats: data.stats, servers: safeServers, recentLogs: data.recentLogs }));
 });
 
+
+// ==================== HEYUN 运行服务目录 ====================
+
+const SERVICE_CATALOG = [
+  { name: 'Cloud Monitor', category: 'Monitoring', url: 'https://cloud-monitor-heyunus1.kevinleung.tech', health_path: '/', note: 'HEYUN US1 电源/API 监控；Cloudflare Access 保护' },
+  { name: 'Sub2API', category: 'AI Gateway', url: 'https://sub2api.kevinleung.tech', health_path: '/health', note: 'OpenAI/Codex 账号聚合服务' },
+  { name: 'ShiroMail UI', category: 'Mail', url: 'https://shiromail.kevinleung.tech', health_path: '/', note: '临时邮箱前端' },
+  { name: 'ShiroMail API', category: 'Mail', url: 'https://shiromail-api.kevinleung.tech', health_path: '/', note: '临时邮箱 API / SMTP 后端入口' },
+  { name: 'Elon Oracle', category: 'AI App', url: 'https://elon.kevinleung.tech', health_path: '/healthz', note: 'Elon/Polymarket 研究 dashboard；Cloudflare Access 保护' },
+  { name: 'CloakBrowser Manager', category: 'Browser', url: 'https://cloak.kevinleung.tech', health_path: '/', note: 'CloakBrowser 管理 UI；Cloudflare Access 保护' },
+  { name: 'HEYUN WebVNC', category: 'Remote Desktop', url: 'https://webvnc-heyunus1.kevinleung.tech', health_path: '/', note: 'HEYUN XFCE/noVNC；Cloudflare Access 保护' },
+  { name: 'AgentHansa Dashboard', category: 'Automation', url: '', health_path: '', note: 'Tailnet-only: 100.119.102.48:8765；不暴露公网' },
+  { name: 'AION Hermes Gateway', category: 'BrainOps', url: '', health_path: '', note: 'systemd on HEYUN US1；当前 AION Discord runtime' },
+  { name: 'AURA Hermes Gateway', category: 'BrainOps', url: '', health_path: '', note: 'systemd on HEYUN US1；当前 AURA Discord runtime' },
+  { name: 'Hindsight Memory API', category: 'Memory', url: '', health_path: '', note: 'localhost:8888；AION/AURA durable memory service' },
+];
+
+async function probeService(svc: any): Promise<any> {
+  if (!svc.url) return { ...svc, status: 'internal', status_code: 0, checked_at: new Date().toISOString() };
+  const target = svc.url.replace(/\/$/, '') + (svc.health_path || '/');
+  const started = Date.now();
+  try {
+    const resp = await fetch(target, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    let status = 'down';
+    if (resp.status >= 200 && resp.status < 300) status = 'online';
+    else if (resp.status === 301 || resp.status === 302 || resp.status === 303 || resp.status === 307 || resp.status === 308 || resp.status === 401 || resp.status === 403) status = 'protected';
+    return { ...svc, status, status_code: resp.status, latency_ms: Date.now() - started, checked_at: new Date().toISOString() };
+  } catch (e) {
+    return { ...svc, status: 'unknown', status_code: 0, error: String(e).slice(0, 160), latency_ms: Date.now() - started, checked_at: new Date().toISOString() };
+  }
+}
+
+app.get('/api/services', authMiddleware, async (c) => {
+  const services = await Promise.all(SERVICE_CATALOG.map(probeService));
+  return c.json(ok({ services }));
+});
+
 // ==================== 日志 ====================
 
 app.get('/api/logs', authMiddleware, async (c) => {

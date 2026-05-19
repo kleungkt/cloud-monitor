@@ -246,6 +246,21 @@ tr:hover td { background: var(--surface); }
 .form-row { display: flex; gap: 12px; }
 .form-row > * { flex: 1; }
 
+.service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.service-card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-sm); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.service-card:hover { border-color: var(--card-border-hover); }
+.service-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.service-name { font-weight: 700; font-size: 13px; }
+.service-category { font-size: 10px; color: var(--muted); font-family: var(--font-mono); text-transform: uppercase; letter-spacing: .4px; }
+.service-note { color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
+.service-url { color: var(--primary); font-family: var(--font-mono); font-size: 10px; word-break: break-all; text-decoration: none; }
+.service-status { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.service-status.online { background: var(--success-dim); color: var(--success); }
+.service-status.protected { background: var(--info-dim); color: var(--info); }
+.service-status.internal { background: var(--primary-dim); color: var(--primary); }
+.service-status.unknown { background: var(--warning-dim); color: var(--warning); }
+.service-status.down { background: var(--danger-dim); color: var(--danger); }
+
 .server-cards { display: grid; gap: 14px; }
 .server-card {
   background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius);
@@ -648,6 +663,8 @@ Router.register('/dashboard', async function(ctx) {
     if (!routeAlive(gen)) return;  // 用户已导航离开，放弃渲染
     var stats = dashboardData.stats;
     var monitors = dashboardData.servers;
+    var serviceData = { services: [] };
+    try { serviceData = await App.api('/services'); } catch (svcErr) { serviceData = { services: [] }; }
     App.state.stats = stats; App.state.monitors = monitors;
 
     var statCards = [
@@ -695,12 +712,34 @@ Router.register('/dashboard', async function(ctx) {
       statsHtml += '<div class="stat-card ' + c.cls + '"><div class="stat-icon">' + c.icon + '</div><div class="stat-value">' + c.value + '</div><div class="stat-label">' + c.label + '</div></div>';
     });
 
+    var services = serviceData.services || [];
+    var serviceStatusLabel = { online: '在线', protected: 'Access', internal: '内网', unknown: '未知', down: '异常' };
+    var serviceHtml = '';
+    if (services.length > 0) {
+      serviceHtml = '<div class="service-grid">';
+      services.forEach(function(svc) {
+        var st = svc.status || 'unknown';
+        var meta = svc.status_code ? ('HTTP ' + svc.status_code + (svc.latency_ms !== undefined ? ' · ' + svc.latency_ms + 'ms' : '')) : 'not public';
+        serviceHtml += '<div class="service-card">' +
+          '<div class="service-top"><div><div class="service-name">' + App.esc(svc.name) + '</div><div class="service-category">' + App.esc(svc.category || '-') + '</div></div>' +
+          '<span class="service-status ' + st + '">' + (serviceStatusLabel[st] || st) + '</span></div>' +
+          (svc.url ? '<a class="service-url" href="' + App.esc(svc.url) + '" target="_blank" rel="noreferrer">' + App.esc(svc.url) + '</a>' : '<div class="service-url">internal / tailnet only</div>') +
+          '<div class="service-note">' + App.esc(svc.note || '') + '</div>' +
+          '<div class="service-note">' + App.esc(meta) + '</div>' +
+        '</div>';
+      });
+      serviceHtml += '</div>';
+    } else {
+      serviceHtml = '<div class="empty-state" style="padding:20px"><p>服务目录暂不可用</p></div>';
+    }
+
     renderLayout('dashboard',
       '<div class="page-header"><div><h2>仪表盘</h2><div class="subtitle">服务器监控概览</div></div>' +
         '<div style="display:flex;gap:8px;align-items:center"><div class="auto-refresh-bar" id="refresh-timer"><span class="refresh-spinner"></span> <span id="refresh-countdown">30s</span></div>' +
         '<button class="btn btn-ghost" onclick="runAllChecks()">🔄 全部检测</button><a class="btn btn-primary" href="#/monitors/new">＋ 添加服务器</a></div></div>' +
       '<div class="page-body">' +
         '<div class="stats-grid">' + statsHtml + '</div>' +
+        '<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">HEYUN 正在跑的服务</span><button class="btn btn-xs btn-ghost" onclick="Router.resolve()">刷新</button></div>' + serviceHtml + '</div>' +
         '<div class="card"><div class="card-header"><span class="card-title">服务器状态</span><a class="btn btn-xs btn-ghost" href="#/monitors">查看全部 →</a></div>' + serverCardsHtml + '</div>' +
       '</div>'
     );
