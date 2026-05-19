@@ -218,10 +218,19 @@ async function checkHealth(
   }
 
   const lower = status.toLowerCase();
-  return {
-    health: lower === 'on',
-    statusValue: status,
-  };
+
+  // Provider API may transiently return "unknown" while the VM is still alive.
+  // Treat only explicit power states as decisive signals:
+  //   on  => healthy
+  //   off => abnormal / eligible for recovery after thresholds
+  //   unknown / other => inconclusive, keep current state and log only
+  if (lower === 'on') {
+    return { health: true, statusValue: status };
+  }
+  if (lower === 'off') {
+    return { health: false, statusValue: status };
+  }
+  return { health: null, statusValue: status };
 }
 
 // ==================== 限制检查 ====================
