@@ -15,6 +15,7 @@ import type {
   GlobalSettings,
   MonitorStats,
   RecoveryStrategy,
+  Heartbeat,
 } from './types';
 
 // ==================== 用户 CRUD ====================
@@ -240,6 +241,38 @@ export async function getAllMonitorStates(db: D1Database): Promise<MonitorState[
   return results;
 }
 
+
+export async function getHeartbeat(db: D1Database, monitorId: number): Promise<Heartbeat | null> {
+  return await db.prepare('SELECT * FROM heartbeats WHERE monitor_id = ?').bind(monitorId).first<Heartbeat>();
+}
+
+export async function getAllHeartbeats(db: D1Database): Promise<Heartbeat[]> {
+  const { results } = await db.prepare('SELECT * FROM heartbeats').all<Heartbeat>();
+  return results;
+}
+
+export async function upsertHeartbeat(db: D1Database, hb: Omit<Heartbeat, 'received_at'>): Promise<void> {
+  await db.prepare(
+    `INSERT INTO heartbeats (
+      monitor_id, hostname, boot_id, uptime_seconds, loadavg,
+      tailscale_ip, source_ip, agent_version, payload, received_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(monitor_id) DO UPDATE SET
+      hostname=excluded.hostname,
+      boot_id=excluded.boot_id,
+      uptime_seconds=excluded.uptime_seconds,
+      loadavg=excluded.loadavg,
+      tailscale_ip=excluded.tailscale_ip,
+      source_ip=excluded.source_ip,
+      agent_version=excluded.agent_version,
+      payload=excluded.payload,
+      received_at=excluded.received_at`
+  ).bind(
+    hb.monitor_id, hb.hostname, hb.boot_id, hb.uptime_seconds, hb.loadavg,
+    hb.tailscale_ip, hb.source_ip, hb.agent_version, hb.payload
+  ).run();
+}
+
 export async function upsertMonitorState(db: D1Database, st: MonitorState): Promise<void> {
   await db.prepare(
     `INSERT INTO monitor_states (
@@ -405,6 +438,8 @@ export async function getSettings(db: D1Database): Promise<GlobalSettings> {
     recover_timeout: parseInt(raw.recover_timeout || '600', 10),
     recover_check_interval: parseInt(raw.recover_check_interval || '60', 10),
     api_timeout: parseInt(raw.api_timeout || '60', 10),
+    heartbeat_max_age: parseInt(raw.heartbeat_max_age || '180', 10),
+    recovery_require_heartbeat_stale: parseInt(raw.recovery_require_heartbeat_stale || '1', 10),
     default_recovery_strategy: (raw.default_recovery_strategy as RecoveryStrategy) || 'reboot_then_hard',
   };
 }
@@ -465,23 +500,26 @@ export async function getMonitorStats(db: D1Database): Promise<MonitorStats> {
 /** 仪表盘聚合数据 */
 export async function getDashboardData(db: D1Database): Promise<{
   stats: MonitorStats;
-  servers: Array<Monitor & { runtime: MonitorState | null }>;
+  servers: Array<Monitor & { runtime: MonitorState | null; heartbeat: Heartbeat | null }>;
   recentLogs: OperationLog[];
 }> {
-  const [stats, monitors, states, recentLogs] = await Promise.all([
+  const [stats, monitors, states, heartbeats, recentLogs] = await Promise.all([
     getMonitorStats(db),
     listMonitors(db, true),
     getAllMonitorStates(db),
+    getAllHeartbeats(db),
     getRecentLogs(db, 20),
   ]);
 
   const stateMap = new Map(states.map(s => [s.monitor_id, s]));
+  const heartbeatMap = new Map(heartbeats.map(h => [h.monitor_id, h]));
 
   return {
     stats,
     servers: monitors.map(m => ({
       ...m,
       runtime: stateMap.get(m.id) || null,
+      heartbeat: heartbeatMap.get(m.id) || null,
     })),
     recentLogs,
   };

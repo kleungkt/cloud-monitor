@@ -42,10 +42,54 @@ function getId(c: any): number {
   return n;
 }
 
+function getBearerToken(c: any): string {
+  const auth = c.req.header('authorization') || '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : '';
+}
+
+async function getHeartbeatToken(env: Env): Promise<string> {
+  const fromEnv = (env as any).HEARTBEAT_TOKEN || '';
+  if (fromEnv) return String(fromEnv);
+  const fromKv = await env.KV.get('cloud-monitor:heartbeat-token', 'text');
+  return fromKv || '';
+}
+
 // ==================== 认证 API ====================
 
 app.post('/api/auth/login', async (c) => {
   return c.json(err('密码登录已停用，请通过 Cloudflare Access 访问'), 410);
+});
+
+// Guest-side heartbeat: machine clients use a bearer token, not browser Access.
+app.post('/api/heartbeat/:id', async (c) => {
+  const id = getId(c);
+  const expectedToken = await getHeartbeatToken(c.env);
+  if (!expectedToken || getBearerToken(c) !== expectedToken) return c.json(err('unauthorized'), 401);
+
+  const monitor = await db.getMonitor(c.env.DB, id);
+  if (!monitor) return c.json(err('监控项不存在'), 404);
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  const safePayload = JSON.stringify(body).slice(0, 2000);
+  await db.upsertHeartbeat(c.env.DB, {
+    monitor_id: id,
+    hostname: String(body.hostname || '').slice(0, 120),
+    boot_id: String(body.boot_id || '').slice(0, 120),
+    uptime_seconds: Math.max(0, Math.floor(Number(body.uptime_seconds || 0))),
+    loadavg: String(body.loadavg || '').slice(0, 120),
+    tailscale_ip: String(body.tailscale_ip || '').slice(0, 80),
+    source_ip: c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '',
+    agent_version: String(body.agent_version || 'unknown').slice(0, 80),
+    payload: safePayload,
+  });
+  return c.json(ok({ monitor_id: id, received: true }));
+});
+
+app.get('/api/heartbeat/:id', authMiddleware, async (c) => {
+  const id = getId(c);
+  const hb = await db.getHeartbeat(c.env.DB, id);
+  return c.json(ok({ heartbeat: hb }));
 });
 
 app.get('/api/auth/me', authMiddleware, async (c) => {

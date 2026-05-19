@@ -413,6 +413,26 @@ async function executeRecoveryAction(
   }
 }
 
+
+function isoAgeSeconds(ts: string | null | undefined): number | null {
+  if (!ts) return null;
+  const t = new Date(ts).getTime();
+  if (!Number.isFinite(t)) return null;
+  return Math.floor((Date.now() - t) / 1000);
+}
+
+async function heartbeatAllowsRecovery(DB: D1Database, monitorId: number, settings: GlobalSettings): Promise<{ allowed: boolean; reason: string }> {
+  if (!settings.recovery_require_heartbeat_stale) return { allowed: true, reason: 'heartbeat gate disabled' };
+  const hb = await db.getHeartbeat(DB, monitorId);
+  if (!hb) return { allowed: false, reason: 'no guest heartbeat yet' };
+  const age = isoAgeSeconds(hb.received_at);
+  const maxAge = settings.heartbeat_max_age || 180;
+  if (age !== null && age <= maxAge) {
+    return { allowed: false, reason: `guest heartbeat fresh (${age}s <= ${maxAge}s)` };
+  }
+  return { allowed: true, reason: `guest heartbeat stale (${age === null ? 'unknown' : age + 's'} > ${maxAge}s)` };
+}
+
 // ==================== 主检查循环 ====================
 
 interface CheckResult {
@@ -511,11 +531,31 @@ export async function checkSingleMonitor(
       } else if (!withinCooldown) {
         // 冷却中，静默跳过
       } else {
-        const strategy = (monitor.recovery_strategy as RecoveryStrategy) || settings.default_recovery_strategy;
-        const attemptCount = rt.recovery_attempt || 0;
-        const action = getRecoveryAction(strategy, attemptCount);
+        const heartbeatGate = await heartbeatAllowsRecovery(DB, monitor.id, settings);
+        if (!heartbeatGate.allowed) {
+          if (rt.last_operation !== 'auto_recovery_heartbeat_blocked') {
+            rt.last_operation = 'auto_recovery_heartbeat_blocked';
+            rt.last_operation_time = new Date().toISOString();
+            await db.insertOperationLog(DB, {
+              monitor_id: monitor.id,
+              log_type: 'operation',
+              action: 'auto_recovery_heartbeat_blocked',
+              result: 'blocked',
+              state_before: from,
+              state_after: rt.state,
+              status_value: rt.last_status_value,
+              health: '',
+              duration_ms: 0,
+              error_msg: '',
+              detail: '自动恢复被 guest heartbeat gate 阻止: ' + heartbeatGate.reason,
+            });
+          }
+        } else {
+          const strategy = (monitor.recovery_strategy as RecoveryStrategy) || settings.default_recovery_strategy;
+          const attemptCount = rt.recovery_attempt || 0;
+          const action = getRecoveryAction(strategy, attemptCount);
 
-        if (action) {
+          if (action) {
           // 进入 REBOOTING
           const stateBeforeRecovery = rt.state as ServerState;
           transitionState(rt, ServerState.REBOOTING);
@@ -613,6 +653,7 @@ export async function checkSingleMonitor(
             const nSuccess = await sendNotifications(DB, exhaustNotify);
             result.notified = result.notified || nSuccess;
           }
+        }
         }
       }
     }

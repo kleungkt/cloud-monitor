@@ -693,6 +693,7 @@ Router.register('/dashboard', async function(ctx) {
               '<div class="sc-meta">' +
                 '<span>📦 ' + App.esc(m.product_name || '-') + '</span>' +
                 '<span>🕐 ' + App.timeAgo(rt.last_check_time) + '</span>' +
+                '<span title="Guest heartbeat">💓 ' + App.timeAgo(m.heartbeat && m.heartbeat.received_at) + '</span>' +
                 (rt.consecutive_failures > 0 ? '<span style="color:var(--danger)">✗ ' + rt.consecutive_failures + '次</span>' : '') +
                 (rt.consecutive_successes > 0 ? '<span style="color:var(--success)">✓ ' + rt.consecutive_successes + '次</span>' : '') +
               '</div>' +
@@ -711,6 +712,21 @@ Router.register('/dashboard', async function(ctx) {
     statCards.forEach(function(c) {
       statsHtml += '<div class="stat-card ' + c.cls + '"><div class="stat-icon">' + c.icon + '</div><div class="stat-value">' + c.value + '</div><div class="stat-label">' + c.label + '</div></div>';
     });
+
+    var hbCards = '<div class="service-grid">';
+    monitors.forEach(function(m) {
+      var hb = m.heartbeat || null;
+      var ageLabel = hb && hb.received_at ? App.timeAgo(hb.received_at) : '未收到';
+      var hbFresh = hb && hb.received_at && ((Date.now() - new Date(hb.received_at).getTime()) / 1000 <= 180);
+      hbCards += '<div class="service-card">' +
+        '<div class="service-top"><div><div class="service-name">' + App.esc(m.name) + '</div><div class="service-category">Guest heartbeat</div></div>' +
+        '<span class="service-status ' + (hbFresh ? 'online' : 'unknown') + '">' + (hbFresh ? '新鲜' : '过期/缺失') + '</span></div>' +
+        '<div class="service-note">主机: ' + App.esc(hb && hb.hostname || '-') + ' · Boot: ' + App.esc(hb && hb.boot_id ? String(hb.boot_id).slice(0, 8) : '-') + '</div>' +
+        '<div class="service-note">Tailnet: ' + App.esc(hb && hb.tailscale_ip || '-') + ' · Uptime: ' + App.esc(hb && hb.uptime_seconds ? Math.floor(hb.uptime_seconds / 60) + 'm' : '-') + '</div>' +
+        '<div class="service-note">最后心跳: ' + App.esc(ageLabel) + '</div>' +
+      '</div>';
+    });
+    hbCards += '</div>';
 
     var services = serviceData.services || [];
     var serviceStatusLabel = { online: '在线', protected: 'Access', internal: '内网', unknown: '未知', down: '异常' };
@@ -739,6 +755,7 @@ Router.register('/dashboard', async function(ctx) {
         '<button class="btn btn-ghost" onclick="runAllChecks()">🔄 全部检测</button><a class="btn btn-primary" href="#/monitors/new">＋ 添加服务器</a></div></div>' +
       '<div class="page-body">' +
         '<div class="stats-grid">' + statsHtml + '</div>' +
+        '<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">Guest 心跳 / 误重启保护</span><button class="btn btn-xs btn-ghost" onclick="Router.resolve()">刷新</button></div>' + hbCards + '</div>' +
         '<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">HEYUN 正在跑的服务</span><button class="btn btn-xs btn-ghost" onclick="Router.resolve()">刷新</button></div>' + serviceHtml + '</div>' +
         '<div class="card"><div class="card-header"><span class="card-title">服务器状态</span><a class="btn btn-xs btn-ghost" href="#/monitors">查看全部 →</a></div>' + serverCardsHtml + '</div>' +
       '</div>'

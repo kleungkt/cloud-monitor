@@ -168,6 +168,8 @@ export interface GlobalSettings {
   recover_timeout: number;
   recover_check_interval: number;
   api_timeout: number;
+  heartbeat_max_age: number;
+  recovery_require_heartbeat_stale: number;
   default_recovery_strategy: RecoveryStrategy;
 }
 
@@ -178,8 +180,23 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   recover_timeout: 600,
   recover_check_interval: 60,
   api_timeout: 60,
+  heartbeat_max_age: 180,
+  recovery_require_heartbeat_stale: 1,
   default_recovery_strategy: 'reboot_then_hard',
 };
+
+export interface Heartbeat {
+  monitor_id: number;
+  hostname: string;
+  boot_id: string;
+  uptime_seconds: number;
+  loadavg: string;
+  tailscale_ip: string;
+  source_ip: string;
+  agent_version: string;
+  payload: string;
+  received_at: string;
+}
 
 // ==================== API 响应格式 ====================
 export interface ApiResponse<T = unknown> {
