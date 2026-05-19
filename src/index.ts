@@ -477,6 +477,9 @@ for (const action of POWER_ACTIONS) {
     if (!provider) return c.json(err('服务商不存在'), 404);
 
     const settings = await db.getSettings(c.env.DB);
+    if (!settings.power_actions_enabled) {
+      return c.json(err('电源动作已被安全模式禁用；当前仅允许只读监控'), 423);
+    }
     const result = await executePowerAction(monitor, provider, action, c.env.DB, c.env.KV, settings.api_timeout);
     if (!result.success) return c.json(err(result.msg), 500);
     return c.json(ok({ id, action, message: result.msg }));
@@ -704,6 +707,8 @@ app.put('/api/settings', authMiddleware, async (c) => {
   const allowedFields = new Set([
     'check_interval', 'suspect_threshold', 'reboot_cooldown',
     'recover_timeout', 'recover_check_interval', 'api_timeout',
+    'heartbeat_max_age', 'recovery_require_heartbeat_stale',
+    'off_confirm_threshold', 'power_actions_enabled',
     'default_recovery_strategy',
   ]);
   const filtered: Record<string, unknown> = {};
@@ -720,6 +725,10 @@ app.put('/api/settings', authMiddleware, async (c) => {
     recover_timeout: { min: 60, max: 86400 },
     recover_check_interval: { min: 10, max: 3600 },
     api_timeout: { min: 5, max: 300 },
+    heartbeat_max_age: { min: 30, max: 3600 },
+    recovery_require_heartbeat_stale: { min: 0, max: 1 },
+    off_confirm_threshold: { min: 1, max: 20 },
+    power_actions_enabled: { min: 0, max: 1 },
   };
   for (const [field, range] of Object.entries(numericFields)) {
     if (filtered[field] !== undefined) {

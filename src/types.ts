@@ -170,6 +170,8 @@ export interface GlobalSettings {
   api_timeout: number;
   heartbeat_max_age: number;
   recovery_require_heartbeat_stale: number;
+  off_confirm_threshold: number;
+  power_actions_enabled: number;
   default_recovery_strategy: RecoveryStrategy;
 }
 
@@ -182,6 +184,8 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   api_timeout: 60,
   heartbeat_max_age: 180,
   recovery_require_heartbeat_stale: 1,
+  off_confirm_threshold: 2,
+  power_actions_enabled: 0,
   default_recovery_strategy: 'reboot_then_hard',
 };
 

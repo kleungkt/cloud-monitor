@@ -440,6 +440,8 @@ export async function getSettings(db: D1Database): Promise<GlobalSettings> {
     api_timeout: parseInt(raw.api_timeout || '60', 10),
     heartbeat_max_age: parseInt(raw.heartbeat_max_age || '180', 10),
     recovery_require_heartbeat_stale: parseInt(raw.recovery_require_heartbeat_stale || '1', 10),
+    off_confirm_threshold: parseInt(raw.off_confirm_threshold || '2', 10),
+    power_actions_enabled: parseInt(raw.power_actions_enabled || '0', 10),
     default_recovery_strategy: (raw.default_recovery_strategy as RecoveryStrategy) || 'reboot_then_hard',
   };
 }

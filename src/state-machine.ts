@@ -331,7 +331,9 @@ function advanceState(
       rt.first_failure_at = new Date().toISOString();
     }
 
-    const threshold = monitor.suspect_threshold || settings.suspect_threshold;
+    const threshold = rt.last_status_value.toLowerCase() === 'off'
+      ? (settings.off_confirm_threshold || 2)
+      : (monitor.suspect_threshold || settings.suspect_threshold);
 
     switch (rt.state as ServerState) {
       case ServerState.HEALTHY:
@@ -505,7 +507,7 @@ export async function checkSingleMonitor(
     // 4. 自动恢复（仅 DOWN 状态且自动恢复开启）
     // 跳过手动关机后的自动恢复：用户主动关机不应被自动拉起
     const manualOff = rt.last_operation === 'off' || rt.last_operation === 'hard_off';
-    if (rt.state === ServerState.DOWN && monitor.auto_recovery && !manualOff) {
+    if (rt.state === ServerState.DOWN && monitor.auto_recovery && settings.power_actions_enabled && !manualOff) {
       const withinLimit = checkDailyLimit(rt, monitor);
       const withinCooldown = checkRebootCooldown(rt, monitor);
 
