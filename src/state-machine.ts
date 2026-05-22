@@ -416,11 +416,22 @@ async function executeRecoveryAction(
 }
 
 
-function isoAgeSeconds(ts: string | null | undefined): number | null {
+function parseDbUtcTime(ts: string | null | undefined): Date | null {
   if (!ts) return null;
-  const t = new Date(ts).getTime();
-  if (!Number.isFinite(t)) return null;
-  return Math.floor((Date.now() - t) / 1000);
+  let value = String(ts);
+  // D1/SQLite datetime('now') is UTC but lacks an offset. Make that explicit
+  // so Worker/browser runtimes do not accidentally treat it as local time.
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value)) {
+    value = value.replace(' ', 'T') + 'Z';
+  }
+  const d = new Date(value);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+function isoAgeSeconds(ts: string | null | undefined): number | null {
+  const d = parseDbUtcTime(ts);
+  if (!d) return null;
+  return Math.floor((Date.now() - d.getTime()) / 1000);
 }
 
 async function heartbeatAllowsRecovery(DB: D1Database, monitorId: number, settings: GlobalSettings): Promise<{ allowed: boolean; reason: string }> {

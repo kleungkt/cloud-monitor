@@ -467,9 +467,24 @@ var App = {
     window.location.href = '/cdn-cgi/access/logout?returnTo=/';
   },
 
+  parseTime: function(str) {
+    if (!str) return null;
+    var s = String(str);
+    // SQLite/D1 datetime('now') returns "YYYY-MM-DD HH:mm:ss" in UTC but
+    // browsers parse that shape as local time. Normalize it to ISO UTC first.
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s)) {
+      s = s.replace(' ', 'T') + 'Z';
+    }
+    var d = new Date(s);
+    return Number.isFinite(d.getTime()) ? d : null;
+  },
+
   timeAgo: function(str) {
     if (!str) return '-';
-    var d = new Date(str); var diff = Math.floor((Date.now() - d.getTime()) / 1000);
+    var d = App.parseTime(str);
+    if (!d) return '-';
+    var diff = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diff < 0) diff = 0;
     if (diff < 60) return diff + '秒前';
     if (diff < 3600) return Math.floor(diff / 60) + '分钟前';
     if (diff < 86400) return Math.floor(diff / 3600) + '小时前';
@@ -478,7 +493,8 @@ var App = {
 
   formatTime: function(str) {
     if (!str) return '-';
-    var d = new Date(str);
+    var d = App.parseTime(str);
+    if (!d) return '-';
     return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   },
 
@@ -717,7 +733,8 @@ Router.register('/dashboard', async function(ctx) {
     monitors.forEach(function(m) {
       var hb = m.heartbeat || null;
       var ageLabel = hb && hb.received_at ? App.timeAgo(hb.received_at) : '未收到';
-      var hbFresh = hb && hb.received_at && ((Date.now() - new Date(hb.received_at).getTime()) / 1000 <= 180);
+      var hbTime = hb && hb.received_at ? App.parseTime(hb.received_at) : null;
+      var hbFresh = hbTime && ((Date.now() - hbTime.getTime()) / 1000 <= 180);
       hbCards += '<div class="service-card">' +
         '<div class="service-top"><div><div class="service-name">' + App.esc(m.name) + '</div><div class="service-category">Guest heartbeat</div></div>' +
         '<span class="service-status ' + (hbFresh ? 'online' : 'unknown') + '">' + (hbFresh ? '新鲜' : '过期/缺失') + '</span></div>' +

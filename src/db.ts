@@ -256,7 +256,7 @@ export async function upsertHeartbeat(db: D1Database, hb: Omit<Heartbeat, 'recei
     `INSERT INTO heartbeats (
       monitor_id, hostname, boot_id, uptime_seconds, loadavg,
       tailscale_ip, source_ip, agent_version, payload, received_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     ON CONFLICT(monitor_id) DO UPDATE SET
       hostname=excluded.hostname,
       boot_id=excluded.boot_id,
