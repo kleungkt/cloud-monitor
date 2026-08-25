@@ -595,8 +595,21 @@ export async function checkSingleMonitor(
           }
         } else {
           const strategy = (monitor.recovery_strategy as RecoveryStrategy) || settings.default_recovery_strategy;
-          const attemptCount = rt.recovery_attempt || 0;
-          const action = getRecoveryAction(strategy, attemptCount);
+          let attemptCount = rt.recovery_attempt || 0;
+          let action = getRecoveryAction(strategy, attemptCount);
+
+          // 恢復策略用盡(如 reboot→hard_reboot→on 三輪失敗)後,不應永久死鎖。
+          // 距離上次嘗試超過 recover_timeout 後重置週期,允許再次嘗試(每日上限仍由 daily_reboot_limit 控制)。
+          if (!action && attemptCount > 0) {
+            const lastOpTime = rt.last_operation_time ? new Date(rt.last_operation_time).getTime() : 0;
+            const cooldownMs = (monitor.recover_timeout || settings.recover_timeout || 900) * 1000;
+            if (Date.now() - lastOpTime > cooldownMs) {
+              console.warn('[恢复周期重置] 恢复策略已用尽, 超过冷却时间, 重置 recovery_attempt 重新尝试');
+              rt.recovery_attempt = 0;
+              attemptCount = 0;
+              action = getRecoveryAction(strategy, 0);
+            }
+          }
 
           if (action) {
           // 进入 REBOOTING
