@@ -284,7 +284,8 @@ function advanceState(
   rt: MonitorState,
   health: boolean | null,
   monitor: Monitor,
-  settings: GlobalSettings
+  settings: GlobalSettings,
+  failureReason = ''
 ): { from: ServerState; to: ServerState; label: string } {
   rt.last_check_time = new Date().toISOString();
 
@@ -331,7 +332,7 @@ function advanceState(
       rt.first_failure_at = new Date().toISOString();
     }
 
-    const threshold = rt.last_status_value.toLowerCase() === 'off'
+    const threshold = rt.last_status_value.toLowerCase() === 'off' || failureReason === 'api_timeout_heartbeat_stale' || failureReason === 'unknown_heartbeat_stale'
       ? (settings.off_confirm_threshold || 2)
       : (monitor.suspect_threshold || settings.suspect_threshold);
 
@@ -434,16 +435,21 @@ function isoAgeSeconds(ts: string | null | undefined): number | null {
   return Math.floor((Date.now() - d.getTime()) / 1000);
 }
 
-async function heartbeatAllowsRecovery(DB: D1Database, monitorId: number, settings: GlobalSettings): Promise<{ allowed: boolean; reason: string }> {
-  if (!settings.recovery_require_heartbeat_stale) return { allowed: true, reason: 'heartbeat gate disabled' };
+async function getHeartbeatStaleness(DB: D1Database, monitorId: number, settings: GlobalSettings): Promise<{ stale: boolean; reason: string }> {
   const hb = await db.getHeartbeat(DB, monitorId);
-  if (!hb) return { allowed: false, reason: 'no guest heartbeat yet' };
+  if (!hb) return { stale: false, reason: 'no guest heartbeat yet' };
   const age = isoAgeSeconds(hb.received_at);
   const maxAge = settings.heartbeat_max_age || 180;
   if (age !== null && age <= maxAge) {
-    return { allowed: false, reason: `guest heartbeat fresh (${age}s <= ${maxAge}s)` };
+    return { stale: false, reason: `guest heartbeat fresh (${age}s <= ${maxAge}s)` };
   }
-  return { allowed: true, reason: `guest heartbeat stale (${age === null ? 'unknown' : age + 's'} > ${maxAge}s)` };
+  return { stale: true, reason: `guest heartbeat stale (${age === null ? 'unknown' : age + 's'} > ${maxAge}s)` };
+}
+
+async function heartbeatAllowsRecovery(DB: D1Database, monitorId: number, settings: GlobalSettings): Promise<{ allowed: boolean; reason: string }> {
+  if (!settings.recovery_require_heartbeat_stale) return { allowed: true, reason: 'heartbeat gate disabled' };
+  const staleness = await getHeartbeatStaleness(DB, monitorId, settings);
+  return { allowed: staleness.stale, reason: staleness.reason };
 }
 
 // ==================== 主检查循环 ====================
@@ -474,6 +480,8 @@ export async function checkSingleMonitor(
   KV: KVNamespace
 ): Promise<CheckResult> {
   const startTime = Date.now();
+  let failureReason = '';
+
   const result: CheckResult = {
     monitorId: monitor.id,
     health: null,
@@ -500,10 +508,32 @@ export async function checkSingleMonitor(
     result.health = health;
     result.statusValue = rt.last_status_value;
 
+    let effectiveHealth = health;
+    if (health === null) {
+      const heartbeatStaleness = await getHeartbeatStaleness(DB, monitor.id, settings);
+      if (heartbeatStaleness.stale) {
+        effectiveHealth = false;
+        // statusValue 可能是 unknown(API 有回應但不確定電源狀態)
+        // 或 null(API 呼叫失敗)。兩者都表示「無法確認開機中」,且心跳已過期
+        // → 視為可恢復的關機/未知狀態,允許自動恢復嘗試
+        if (statusValue && statusValue.toLowerCase() === 'unknown') {
+          failureReason = 'unknown_heartbeat_stale';
+          rt.last_status_value = 'unknown_heartbeat_stale';
+          result.statusValue = rt.last_status_value;
+          result.errorMsg = 'Provider status API returned unknown while ' + heartbeatStaleness.reason;
+        } else {
+          failureReason = 'api_timeout_heartbeat_stale';
+          rt.last_status_value = 'api_timeout_heartbeat_stale';
+          result.statusValue = rt.last_status_value;
+          result.errorMsg = 'Provider status API timed out while ' + heartbeatStaleness.reason;
+        }
+      }
+    }
+
     // 2. 推进状态机（注意: advanceState 会修改 rt，清除 first_failure_at 等）
     // 先保存宕机时长，避免 RECOVERING→HEALTHY 时 first_failure_at 已被清除导致显示"未知"
     const downtimeStr = rt.first_failure_at ? downtimeDuration(rt) : undefined;
-    const { from, to, label } = advanceState(rt, health, monitor, settings);
+    const { from, to, label } = advanceState(rt, effectiveHealth, monitor, settings, failureReason);
     result.fromState = from;
     result.toState = to;
     result.transition = label;
@@ -686,7 +716,7 @@ export async function checkSingleMonitor(
       monitor_id: monitor.id,
       log_type: 'check',
       action: 'status',
-      result: result.health === null ? 'timeout' : 'success',
+      result: result.health === null ? (failureReason ? 'timeout_stale_heartbeat' : 'timeout') : 'success',
       state_before: result.fromState,
       state_after: result.toState,
       status_value: result.statusValue,
